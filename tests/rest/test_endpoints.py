@@ -2,7 +2,8 @@ import pytest
 from pytest_cases import parametrize, fixture_ref
 
 from typing import Optional
-from httpx import AsyncClient
+from fastapi import FastAPI
+from httpx import AsyncClient, ASGITransport
 from httpx_sse import aconnect_sse
 
 from mlserver import __version__
@@ -117,6 +118,34 @@ async def test_model_docs(
 
     assert response.status_code == 200
     assert "html" in response.headers["content-type"]
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "/v2/docs",
+        "/v2/models/sum-model/docs",
+        "/v2/models/sum-model/versions/v1.2.3/docs",
+    ],
+)
+async def test_docs_with_root_path(rest_app: FastAPI, endpoint: str):
+    # A reverse proxy strips the deployment prefix before forwarding requests
+    # to the app, and the ASGI server supplies it separately as root_path.
+    for root_path in ("/inference/service/", "/another-service", ""):
+        transport = ASGITransport(app=rest_app, root_path=root_path)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get(endpoint)
+            prefix = root_path.rstrip("/")
+            schema_url = f"{prefix}{endpoint}/dataplane.json"
+
+            assert response.status_code == 200
+            assert f"url: '{schema_url}'" in response.text
+
+            # Simulate the proxy forwarding the schema request without its prefix.
+            schema = await client.get(f"{endpoint}/dataplane.json")
+            assert schema.status_code == 200
+            expected_servers = [{"url": prefix}] if prefix else []
+            assert schema.json()["servers"] == expected_servers
 
 
 @pytest.mark.parametrize(
