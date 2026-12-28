@@ -38,33 +38,35 @@ class Endpoints:
         is_ready = await self._data_plane.ready()
         return Response(status_code=to_status_code(is_ready))
 
-    async def openapi(self) -> dict:
-        return get_openapi_schema()
+    async def openapi(self, raw_request: Request) -> dict:
+        return _with_root_path(get_openapi_schema(), raw_request)
 
-    async def docs(self) -> HTMLResponse:
-        openapi_url = "/v2/docs/dataplane.json"
+    async def docs(self, raw_request: Request) -> HTMLResponse:
+        root_path = _get_root_path(raw_request)
+        openapi_url = f"{root_path}/v2/docs/dataplane.json"
         title = "MLServer API Docs"
         return get_swagger_ui_html(openapi_url=openapi_url, title=title)
 
     async def model_openapi(
-        self, model_name: str, model_version: Optional[str] = None
+        self, raw_request: Request, model_name: str, model_version: Optional[str] = None
     ) -> dict:
         # NOTE: Right now, we use the `model_metadata` method to check that the
         # model exists.
         # In the future, we will use this metadata to fill in more model
         # details in the schema (e.g. expected inputs, etc.).
         await self._data_plane.model_metadata(model_name, model_version)
-        return get_model_schema(model_name, model_version)
+        return _with_root_path(get_model_schema(model_name, model_version), raw_request)
 
     async def model_docs(
-        self, model_name: str, model_version: Optional[str] = None
+        self, raw_request: Request, model_name: str, model_version: Optional[str] = None
     ) -> HTMLResponse:
         # NOTE: Right now, we use the `model_metadata` method to check that the
         # model exists.
         # In the future, we will use this metadata to fill in more model
         # details in the schema (e.g. expected inputs, etc.).
         await self._data_plane.model_metadata(model_name, model_version)
-        openapi_url = get_model_schema_uri(model_name, model_version)
+        root_path = _get_root_path(raw_request)
+        openapi_url = root_path + get_model_schema_uri(model_name, model_version)
 
         title = f"MLServer API Docs - {model_name}"
         if model_version:
@@ -131,6 +133,23 @@ class Endpoints:
 
         sse_stream = _as_sse(infer_stream)
         return StreamingResponse(content=sse_stream, media_type="text/event-stream")
+
+
+def _get_root_path(request: Request) -> str:
+    return request.scope.get("root_path", "").rstrip("/")
+
+
+def _with_root_path(schema: dict, request: Request) -> dict:
+    root_path = _get_root_path(request)
+    if not root_path:
+        return schema
+
+    # The schemas are cached. Use a new dictionary and server list so that
+    # another request with a different deployment prefix is unaffected.
+    return {
+        **schema,
+        "servers": [{"url": root_path}, *schema.get("servers", [])],
+    }
 
 
 async def _as_sse(
